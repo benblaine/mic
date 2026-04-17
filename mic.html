@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>MIC</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&display=swap');
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+–bg: #0a0a0a;
+–surface: #141414;
+–border: #2a2a2a;
+–text: #f0f0f0;
+–muted: #555;
+–active: #00ff88;
+–active-dim: rgba(0,255,136,0.08);
+–error: #ff4444;
+}
+
+html, body {
+height: 100%;
+background: var(–bg);
+color: var(–text);
+font-family: ‘DM Mono’, monospace;
+display: flex;
+align-items: center;
+justify-content: center;
+overflow: hidden;
+-webkit-tap-highlight-color: transparent;
+user-select: none;
+}
+
+.container {
+display: flex;
+flex-direction: column;
+align-items: center;
+gap: 48px;
+padding: 40px;
+width: 100%;
+max-width: 380px;
+}
+
+.label {
+font-size: 11px;
+letter-spacing: 0.25em;
+color: var(–muted);
+text-transform: uppercase;
+}
+
+/* Big tap button */
+.mic-btn {
+width: 180px;
+height: 180px;
+border-radius: 50%;
+border: 1.5px solid var(–border);
+background: var(–surface);
+cursor: pointer;
+display: flex;
+align-items: center;
+justify-content: center;
+transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
+position: relative;
+-webkit-appearance: none;
+appearance: none;
+outline: none;
+}
+
+.mic-btn:active {
+transform: scale(0.97);
+}
+
+.mic-btn.active {
+border-color: var(–active);
+background: var(–active-dim);
+box-shadow: 0 0 40px rgba(0,255,136,0.15), 0 0 80px rgba(0,255,136,0.06);
+}
+
+.mic-btn.active .pulse-ring {
+animation: pulse 1.8s ease-out infinite;
+}
+
+.pulse-ring {
+position: absolute;
+width: 100%;
+height: 100%;
+border-radius: 50%;
+border: 1px solid var(–active);
+opacity: 0;
+}
+
+@keyframes pulse {
+0%   { transform: scale(1);    opacity: 0.5; }
+100% { transform: scale(1.5);  opacity: 0; }
+}
+
+/* Mic icon SVG */
+.mic-icon {
+width: 52px;
+height: 52px;
+transition: color 0.2s;
+color: var(–muted);
+}
+
+.mic-btn.active .mic-icon {
+color: var(–active);
+}
+
+/* Status text */
+.status {
+font-size: 12px;
+letter-spacing: 0.15em;
+color: var(–muted);
+text-transform: uppercase;
+min-height: 18px;
+transition: color 0.2s;
+}
+
+.status.live {
+color: var(–active);
+}
+
+.status.error {
+color: var(–error);
+letter-spacing: 0.05em;
+text-transform: none;
+font-size: 11px;
+text-align: center;
+max-width: 280px;
+line-height: 1.6;
+}
+
+/* Volume meter */
+.meter-wrap {
+width: 100%;
+display: flex;
+flex-direction: column;
+gap: 10px;
+}
+
+.meter-bar {
+width: 100%;
+height: 3px;
+background: var(–border);
+border-radius: 2px;
+overflow: hidden;
+}
+
+.meter-fill {
+height: 100%;
+width: 0%;
+background: var(–active);
+border-radius: 2px;
+transition: width 0.05s linear;
+box-shadow: 0 0 8px rgba(0,255,136,0.6);
+}
+
+/* Latency note */
+.note {
+font-size: 10px;
+color: var(–muted);
+letter-spacing: 0.1em;
+text-align: center;
+line-height: 1.8;
+opacity: 0.6;
+}
+</style>
+
+</head>
+<body>
+<div class="container">
+
+<span class="label">iPad Microphone</span>
+
+  <button class="mic-btn" id="micBtn" onclick="toggleMic()">
+    <div class="pulse-ring"></div>
+    <svg class="mic-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="2" width="6" height="11" rx="3"/>
+      <path d="M5 10a7 7 0 0 0 14 0"/>
+      <line x1="12" y1="17" x2="12" y2="21"/>
+      <line x1="8" y1="21" x2="16" y2="21"/>
+    </svg>
+  </button>
+
+  <div class="status" id="status">tap to start</div>
+
+  <div class="meter-wrap">
+    <div class="meter-bar">
+      <div class="meter-fill" id="meterFill"></div>
+    </div>
+    <span class="label" style="text-align:center" id="meterLabel">signal</span>
+  </div>
+
+  <p class="note">
+    Keep volume at 100% · Safari required<br>
+    Audio passes directly to aux out
+  </p>
+
+</div>
+
+<script>
+  let stream = null;
+  let audioCtx = null;
+  let sourceNode = null;
+  let analyserNode = null;
+  let gainNode = null;
+  let animFrame = null;
+  let active = false;
+
+  const btn = document.getElementById('micBtn');
+  const statusEl = document.getElementById('status');
+  const meterFill = document.getElementById('meterFill');
+  const meterLabel = document.getElementById('meterLabel');
+
+  async function toggleMic() {
+    if (active) {
+      stopMic();
+    } else {
+      await startMic();
+    }
+  }
+
+  async function startMic() {
+    try {
+      // Request mic with lowest possible latency settings
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          sampleRate: 44100
+        }
+      });
+
+      // Use low latency audio context
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)({
+        latencyHint: 'interactive',
+        sampleRate: 44100
+      });
+
+      sourceNode = audioCtx.createMediaStreamSource(stream);
+      analyserNode = audioCtx.createAnalyser();
+      analyserNode.fftSize = 256;
+      gainNode = audioCtx.createGain();
+      gainNode.gain.value = 1.0;
+
+      // Route: mic → gain → speakers (aux out)
+      sourceNode.connect(analyserNode);
+      sourceNode.connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+
+      active = true;
+      btn.classList.add('active');
+      statusEl.textContent = 'live';
+      statusEl.className = 'status live';
+
+      drawMeter();
+
+    } catch (err) {
+      let msg = 'Microphone access denied.';
+      if (err.name === 'NotAllowedError') {
+        msg = 'Permission denied. Tap the address bar and allow microphone access.';
+      } else if (err.name === 'NotFoundError') {
+        msg = 'No microphone found on this device.';
+      }
+      statusEl.textContent = msg;
+      statusEl.className = 'status error';
+    }
+  }
+
+  function stopMic() {
+    if (animFrame) cancelAnimationFrame(animFrame);
+    if (gainNode) gainNode.disconnect();
+    if (sourceNode) sourceNode.disconnect();
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    if (audioCtx) audioCtx.close();
+
+    stream = null; audioCtx = null; sourceNode = null;
+    gainNode = null; analyserNode = null; animFrame = null;
+    active = false;
+
+    btn.classList.remove('active');
+    statusEl.textContent = 'tap to start';
+    statusEl.className = 'status';
+    meterFill.style.width = '0%';
+  }
+
+  function drawMeter() {
+    if (!analyserNode) return;
+    const data = new Uint8Array(analyserNode.frequencyBinCount);
+    analyserNode.getByteFrequencyData(data);
+    const avg = data.reduce((a, b) => a + b, 0) / data.length;
+    const pct = Math.min(100, (avg / 128) * 100 * 2.5);
+    meterFill.style.width = pct + '%';
+    animFrame = requestAnimationFrame(drawMeter);
+  }
+
+  // Prevent screen sleep on iOS (best effort)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && active) stopMic();
+  });
+</script>
+
+</body>
+</html>
